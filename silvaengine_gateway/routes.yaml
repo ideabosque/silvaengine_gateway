@@ -83,6 +83,9 @@ modules:
   - !include module_routes/agent_engine.yaml
   - !include module_routes/banyan_ws.yaml
 
+  # ── Plugin Engine (Banyanos) ───────────────────────────────────────────
+  - !include module_routes/plugin_engine.yaml
+
   # ── Prompt Engine (Banyanos) ───────────────────────────────────────────
   - !include module_routes/prompt_engine.yaml
 
