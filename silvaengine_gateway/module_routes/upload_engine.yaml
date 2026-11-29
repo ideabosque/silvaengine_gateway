@@ -1,0 +1,15 @@
+# Upload Engine (Banyanos) — module manifest fragment
+# Included by routes.yaml via `!include module_routes/upload_engine.yaml`
+
+name: upload_engine
+package: upload_engine
+transport: graphql
+auth_bridge: banyan  # always goes through real PermAuthorizer, any tenant
+config_class: "upload_engine.handlers.config:Config"
+config_init_style: kwargs
+routes:
+  - path: "/{endpoint_id}/upload_engine_graphql"
+    handler_type: graphql
+    dispatch: "upload_engine.main:dispatch_graphql"
+    methods: ["POST"]
+    auth: false
