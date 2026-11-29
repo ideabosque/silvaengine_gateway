@@ -1,0 +1,15 @@
+# Generics Engine (Banyanos) — module manifest fragment
+# Included by routes.yaml via `!include module_routes/generics_engine.yaml`
+
+name: generics_engine
+package: generics_engine
+transport: graphql
+auth_bridge: banyan  # always goes through real PermAuthorizer, any tenant
+config_class: "generics_engine.handlers.config:Config"
+config_init_style: kwargs
+routes:
+  - path: "/{endpoint_id}/generics_engine_graphql"
+    handler_type: graphql
+    dispatch: "generics_engine.main:dispatch_graphql"
+    methods: ["POST"]
+    auth: false

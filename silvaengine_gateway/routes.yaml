@@ -93,7 +93,7 @@ modules:
   - !include module_routes/plugin_engine.yaml
 
   # ── Upload Engine (Banyanos) ───────────────────────────────────────────
-  - !include module_routes/upload_engine.yaml
+  - !include module_routes/generics_engine.yaml
 
   # ── AI Coordination Engine ───────────────────────────────────────────
   - !include module_routes/ai_coordination_engine.yaml
