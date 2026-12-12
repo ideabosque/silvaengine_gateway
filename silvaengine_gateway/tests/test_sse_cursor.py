@@ -39,6 +39,7 @@ class FakeSSEManager:
         self.removed: List[Tuple[int, str]] = []
         self.client_partitions: Dict[int, str] = {}
         self.queues: Dict[int, asyncio.Queue] = {}
+        self.task_subscriptions: Dict[int, tuple[str, str, str, str]] = {}
         self._next_client_id = 1
 
     # -- daemon API ------------------------------------------------------
@@ -48,6 +49,18 @@ class FakeSSEManager:
         queue: asyncio.Queue = asyncio.Queue()
         self.queues[client_id] = queue
         self.client_partitions[client_id] = partition_key
+        return client_id, queue
+
+    async def add_task_client(
+        self, actor_id, partition_key, *, task_id="", message_id="", agent_id="",
+    ):
+        client_id = self._next_client_id
+        self._next_client_id += 1
+        queue = asyncio.Queue()
+        self.queues[client_id] = queue
+        self.task_subscriptions[client_id] = (
+            actor_id, partition_key, task_id or agent_id, "" if task_id else message_id,
+        )
         return client_id, queue
 
     async def get_missed_messages(
@@ -65,6 +78,7 @@ class FakeSSEManager:
 
     async def remove_client(self, client_id: int, username: str) -> bool:
         self.removed.append((client_id, username))
+        self.task_subscriptions.pop(client_id, None)
         self.queues.pop(client_id, None)
         return True
 
@@ -92,6 +106,7 @@ def _make_request(
     headers: Optional[Dict[str, str]] = None,
     username: str = "alice",
     endpoint_id: str = "a2a",
+    query_string: str = "",
 ) -> Request:
     """Build a Starlette Request the SSE handler can consume."""
     hdrs = {"Part-Id": "default"}
@@ -106,7 +121,7 @@ def _make_request(
         "path": f"/{endpoint_id}/a2a_sse",
         "root_path": "",
         "scheme": "http",
-        "query_string": b"",
+        "query_string": query_string.encode(),
         "headers": raw_headers,
         "client": ("testclient", 50000),
         "server": ("testserver", 80),
@@ -302,6 +317,65 @@ def test_replay_is_scoped_to_the_callers_partition(monkeypatch):
     replayed = [entry for entry in parsed if "id" in entry]
     assert [entry["id"] for entry in replayed] == ["1"]
     assert json.loads(replayed[0]["data"])["partition_key"] == "a2a#default"
+
+
+def test_task_stream_subscribes_by_trusted_owner_without_shared_replay(monkeypatch):
+    history = [
+        {"type": "task_artifact", "task_id": "other-user-task", "id": 5,
+         "partition_key": "a2a#default"},
+    ]
+    manager = FakeSSEManager(history=history)
+    request = _make_request(
+        headers={"Last-Event-ID": "0"},
+        query_string="message_id=msg-1&agent_id=agent-1",
+    )
+    request.state.user["user_id"] = "actor-a"
+    response, queue = _open_stream(monkeypatch, manager, request)
+
+    assert manager.task_subscriptions[1] == (
+        "actor-a", "a2a#default", "agent-1", "msg-1",
+    )
+    assert queue.empty()
+    assert manager.history == history
+
+    queue.put_nowait({
+        "type": "task_artifact", "task_id": "task-1",
+        "message_id": "msg-1", "artifact": {"text": "private"},
+    })
+    queue.put_nowait({
+        "type": "task_status", "task_id": "task-1", "state": "completed",
+    })
+    _, artifact_frame, terminal_frame = _collect(response, 3)
+    artifact = json.loads(artifact_frame.split("data: ", 1)[1])
+    assert artifact["task_id"] == "task-1"
+    assert artifact["artifact"]["text"] == "private"
+    assert json.loads(terminal_frame.split("data: ", 1)[1])["state"] == "completed"
+    assert manager.removed == [(1, "alice")]
+
+
+def test_username_only_claims_cannot_inherit_an_actor_from_body():
+    params = {"context": {"user_id": "forged", "sub": "forged"}}
+    router_builder._inject_user_claims(params, {"username": "alice"})
+    assert params["context"] == {"user": {"username": "alice"}}
+
+
+def test_task_stream_requires_trusted_actor_id(monkeypatch):
+    manager = FakeSSEManager()
+    _install_manager(monkeypatch, manager)
+    request = _make_request(
+        query_string="message_id=msg-1&agent_id=agent-1",
+    )
+    handler = _make_sse_handler("fake.module:sse_manager")
+
+    async def open_stream():
+        return await handler(request)
+
+    try:
+        asyncio.run(open_stream())
+    except router_builder.HTTPException as error:
+        assert error.status_code == 403
+    else:
+        raise AssertionError("task stream without an authenticated actor was accepted")
 
 
 # ---------------------------------------------------------------------------

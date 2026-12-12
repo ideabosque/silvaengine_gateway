@@ -439,6 +439,8 @@ def _inject_user_claims(params: Dict[str, Any], user: Any) -> None:
         return
     context = params.setdefault("context", {})
     context["user"] = user
+    context.pop("user_id", None)
+    context.pop("sub", None)
     for key in ("user_id", "is_admin", "roles", "tenant_id", "merchant_id"):
         if user.get(key) is not None:
             context[key] = user[key]
@@ -766,19 +768,32 @@ def _make_sse_handler(sse_manager_ref: Optional[str] = None) -> Callable:
             return None
         return stripped
 
-    async def sse_handler(request: Request) -> Any:
-        from fastapi.responses import StreamingResponse
+    async def _register_client(request: Request, user: dict, username: str):
+        query = request.query_params
+        if any(key in query for key in ("task_id", "message_id", "agent_id")):
+            actor = str(user.get("user_id") or user.get("sub") or "").strip()
+            if not actor:
+                raise HTTPException(status_code=403, detail="Task streaming requires a user ID")
+            partition_key, _, _ = _extract_partition_key(request)
+            if not hasattr(_sse_manager, "add_task_client"):
+                raise HTTPException(status_code=503, detail="Task streaming is unavailable")
+            task_id = query.get("task_id", "").strip()
+            message_id = query.get("message_id", "").strip()
+            agent_id = query.get("agent_id", "").strip()
+            if task_id and (message_id or agent_id):
+                raise HTTPException(status_code=400, detail="Use task_id or message_id with agent_id")
+            if not task_id and not (message_id and agent_id):
+                raise HTTPException(status_code=400, detail="Specify task_id or message_id and agent_id")
+            if max(map(len, (task_id, message_id, agent_id))) > 256:
+                raise HTTPException(status_code=400, detail="Task stream selector is too long")
+            try:
+                return await _sse_manager.add_task_client(
+                    actor, partition_key, task_id=task_id,
+                    message_id=message_id, agent_id=agent_id,
+                )
+            except ValueError as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
 
-        if _sse_manager is None:
-            raise HTTPException(
-                status_code=503,
-                detail="SSE manager not available — no sse_manager configured for this module",
-            )
-
-        user = getattr(request.state, "user", None) or {}
-        username = user.get("username", "")
-
-        # Extract partition_key for partition-aware SSE delivery
         try:
             partition_key, endpoint_id, part_id = _extract_partition_key(request)
         except HTTPException:
@@ -854,6 +869,22 @@ def _make_sse_handler(sse_manager_ref: Optional[str] = None) -> Callable:
         except asyncio.QueueFull:
             await _sse_manager.remove_client(client_id, username)
             raise HTTPException(status_code=503, detail="Server too busy")
+        return client_id, queue
+
+    async def sse_handler(request: Request) -> Any:
+        from fastapi.responses import StreamingResponse
+
+        if _sse_manager is None:
+            raise HTTPException(
+                status_code=503,
+                detail="SSE manager not available — no sse_manager configured for this module",
+            )
+        user = getattr(request.state, "user", None) or {}
+        username = user.get("username", "")
+        client_id, queue = await _register_client(request, user, username)
+        scoped = any(
+            key in request.query_params for key in ("task_id", "message_id", "agent_id")
+        )
 
         async def event_generator():
             """Async generator yielding SSE frames."""
@@ -869,6 +900,12 @@ def _make_sse_handler(sse_manager_ref: Optional[str] = None) -> Callable:
                     try:
                         message = await asyncio.wait_for(queue.get(), timeout=15)
                         yield _format_message_frame(message)
+                        if scoped and (
+                            message.get("type") == "stream_gap"
+                            or (message.get("type") == "task_status" and message.get("state") in
+                                ("completed", "failed", "canceled", "rejected"))
+                        ):
+                            return
                     except asyncio.TimeoutError:
                         # Heartbeat
                         heartbeat = _json.dumps(
