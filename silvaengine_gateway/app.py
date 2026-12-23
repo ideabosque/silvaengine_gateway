@@ -310,6 +310,44 @@ def _derive_pool_type(name: str, cfg: Dict[str, Any]) -> str:
     return ""
 
 
+def _build_managed_httpx_classes(
+    connection_cls: Any, pool_cls: Any
+) -> Tuple[Any, Any]:
+    """Return Banyan HTTPX pool classes that avoid per-acquire network probes.
+
+    ``silvaengine_connections.BaseConnectionPool`` validates every released
+    HTTPX client by calling ``is_healthy()``; the stock implementation sends a
+    synchronous ``HEAD base_url`` while holding the pool lock. Banyan rewrites
+    all httpx base URLs to the gateway loopback, so each cross-engine call
+    generated two extra HEAD requests (commonly 401) and could block a whole
+    pool for up to the 5s probe timeout while the gateway was busy/restarting.
+    The httpx/httpcore transport already owns keepalive and reconnection; the
+    managed wrapper therefore reports liveness from local client state only
+    and marks the connection as driver-managed so acquire/release skip the
+    redundant probe. Non-class test doubles (plain strings in unit tests) are
+    returned unchanged.
+    """
+    if not (isinstance(connection_cls, type) and isinstance(pool_cls, type)):
+        return pool_cls, connection_cls
+
+    class BanyanHTTPXConnection(connection_cls):  # type: ignore[misc, valid-type]
+        _has_driver_pre_ping = True
+
+        def is_healthy(self) -> bool:
+            return bool(
+                getattr(self, "_client", None) is not None
+                and not getattr(self, "_is_closed", False)
+            )
+
+    class BanyanHTTPXConnectionPool(pool_cls):  # type: ignore[misc, valid-type]
+        def _create_connection(self) -> Any:
+            connection = BanyanHTTPXConnection(self._config)
+            connection.connect()
+            return connection
+
+    return BanyanHTTPXConnectionPool, BanyanHTTPXConnection
+
+
 def _register_connection_types(
     mgr: Any, types_needed: List[str], gw_logger: logging.Logger
 ) -> None:
@@ -336,7 +374,9 @@ def _register_connection_types(
             HTTPXConnectionPool,
         )
 
-        classes["httpx"] = (HTTPXConnectionPool, HTTPXConnection)
+        classes["httpx"] = _build_managed_httpx_classes(
+            HTTPXConnection, HTTPXConnectionPool
+        )
     except ImportError:
         gw_logger.warning("Pool bootstrap: httpx driver not importable")
     try:
@@ -649,6 +689,16 @@ def create_app(setting: Optional[Dict[str, Any]] = None) -> FastAPI:
                     gw_logger.info(f"Module '{mod.name}' shutdown hook completed")
                 except Exception as e:
                     gw_logger.warning(f"Module '{mod.name}' shutdown hook failed: {e}")
+
+        # Close framework pools last (after module shutdown hooks may still
+        # need them) so an image update/restart does not leave pooled clients
+        # and their sockets dangling until the process is killed.
+        try:
+            from silvaengine_connections import ConnectionPoolManager
+
+            ConnectionPoolManager().shutdown_all()
+        except Exception as e:
+            gw_logger.warning(f"Framework pools shutdown skipped: {e}")
 
     app = FastAPI(
         title="SilvaEngine Gateway",

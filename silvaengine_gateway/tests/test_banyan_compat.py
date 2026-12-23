@@ -57,7 +57,11 @@ from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocket
 
 from silvaengine_gateway import setting_builder
-from silvaengine_gateway.app import _bootstrap_framework_pools, create_app
+from silvaengine_gateway.app import (
+    _bootstrap_framework_pools,
+    _build_managed_httpx_classes,
+    create_app,
+)
 from silvaengine_gateway.auth import middleware as auth_middleware
 from silvaengine_gateway.auth.middleware import (
     AUTH_CHECKED_ATTR,
@@ -371,6 +375,46 @@ def test_provider_no_loopback_leaves_base_urls(monkeypatch):
 # ---------------------------------------------------------------------------
 # framework pool bootstrap (app)
 # ---------------------------------------------------------------------------
+
+
+def test_managed_httpx_pool_skips_network_health_probe():
+    class _FakeConnection:
+        def __init__(self, config):
+            self._config = config
+            self._client = None
+            self._is_closed = False
+
+        def connect(self):
+            self._client = object()
+            return self._client
+
+    class _FakePool:
+        def __init__(self, config):
+            self._config = config
+
+        def _create_connection(self):
+            return _FakeConnection(self._config)
+
+    pool_cls, connection_cls = _build_managed_httpx_classes(
+        _FakeConnection, _FakePool
+    )
+
+    assert issubclass(pool_cls, _FakePool)
+    assert issubclass(connection_cls, _FakeConnection)
+    assert connection_cls._has_driver_pre_ping is True
+    connection = connection_cls({"base_url": "http://127.0.0.1:8000"})
+    assert connection.is_healthy() is False
+    connection.connect()
+    assert connection.is_healthy() is True
+    pool = pool_cls({"base_url": "http://127.0.0.1:8000"})
+    assert isinstance(pool._create_connection(), connection_cls)
+
+
+def test_managed_httpx_helper_preserves_non_class_test_doubles():
+    pool_cls, connection_cls = _build_managed_httpx_classes(
+        "FakeConn", "FakePool"
+    )
+    assert (pool_cls, connection_cls) == ("FakePool", "FakeConn")
 
 
 def test_bootstrap_noop_without_plugins():
