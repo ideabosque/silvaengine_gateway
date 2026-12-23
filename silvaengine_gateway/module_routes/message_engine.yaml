@@ -1,0 +1,15 @@
+# Message Engine (Banyanos) — module manifest fragment
+# Included by routes.yaml via `!include module_routes/message_engine.yaml`
+
+name: message_engine
+package: message_engine
+transport: graphql
+auth_bridge: banyan
+config_class: "message_engine.handlers.config:Config"
+config_init_style: kwargs
+routes:
+  - path: "/{endpoint_id}/message_engine_graphql"
+    handler_type: graphql
+    dispatch: "message_engine.main:dispatch_graphql"
+    methods: ["POST"]
+    auth: false

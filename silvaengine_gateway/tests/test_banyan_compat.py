@@ -885,7 +885,7 @@ def test_full_stack_without_bridge_rejects_banyan_token(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 # P0 regression guards — real manifest → real router → full-stack anonymous
 #
-# The 12 Banyan engine yamls declare ``auth: false`` so the bridge (not the
+# The 13 Banyan engine yamls declare ``auth: false`` so the bridge (not the
 # gateway's local-JWT route dependency) is the only gate on Banyan routes.
 # Without that, a route-level ``Depends(get_current_user)`` would reject the
 # anonymous (bridge-marked) login/registerUser calls with 401 before any
@@ -894,9 +894,10 @@ def test_full_stack_without_bridge_rejects_banyan_token(tmp_path, monkeypatch):
 # ``get_current_user``, and ``create_app``'s full middleware chain.
 # ---------------------------------------------------------------------------
 
-#: The 12 Banyan engine modules (user-confirmed P0 fix scope).
+#: The 13 Banyan engine modules (user-confirmed P0 fix scope).
 _BANYAN_ENGINES = (
     "agent_engine",
+    "message_engine",
     "capability_engine",
     "knowledge_engine",
     "llm_engine",
@@ -927,7 +928,7 @@ def test_manifest_banyan_modules_are_anonymous(monkeypatch):
     modules = _load_packaged_manifest(monkeypatch)
     by_name = {m.name: m for m in modules}
 
-    # All 12 Banyan engine modules are present in the packaged manifest.
+    # All 13 Banyan engine modules are present in the packaged manifest.
     missing = [n for n in _BANYAN_ENGINES if n not in by_name]
     assert not missing, f"Banyan modules missing from routes.yaml: {missing}"
 
