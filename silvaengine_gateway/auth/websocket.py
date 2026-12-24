@@ -46,6 +46,29 @@ WS_CLOSE_AUTH_FAILURE = 4001
 WS_CLOSE_PARTITION_ERROR = 4002
 
 
+def _is_expired_token_error(exc: Exception) -> bool:
+    """Return True for expected client-side JWT expiry failures."""
+    return "expired" in str(exc).lower()
+
+
+def _log_rejected_token(
+    websocket: WebSocket,
+    exc: Exception,
+    provider: str,
+    warning_message: str,
+) -> None:
+    """Log expected token expiry at INFO; other rejections stay WARNING."""
+    if _is_expired_token_error(exc):
+        logger.info(
+            "WebSocket auth rejected expired %s token (path=%s, error=%s)",
+            provider,
+            _safe_path(websocket),
+            exc,
+        )
+        return
+    logger.warning(warning_message, _safe_path(websocket), exc)
+
+
 async def verify_websocket_token(websocket: WebSocket) -> Optional[Dict[str, Any]]:
     """Verify a local JWT supplied by the WebSocket handshake."""
     token = websocket.query_params.get("token")
@@ -60,10 +83,11 @@ async def verify_websocket_token(websocket: WebSocket) -> Optional[Dict[str, Any
     try:
         return verify_local_jwt(token)
     except Exception as exc:
-        logger.warning(
-            "WebSocket auth failed: invalid token (path=%s, error=%s)",
-            _safe_path(websocket),
+        _log_rejected_token(
+            websocket,
             exc,
+            "local",
+            "WebSocket auth failed: invalid token (path=%s, error=%s)",
         )
         await websocket.close(code=WS_CLOSE_AUTH_FAILURE, reason="Invalid token")
         return None
@@ -87,10 +111,11 @@ async def verify_websocket_token_cognito(
     try:
         return await verify_cognito_jwt(token)
     except Exception as exc:
-        logger.warning(
-            "WebSocket auth failed: invalid cognito token (path=%s, error=%s)",
-            _safe_path(websocket),
+        _log_rejected_token(
+            websocket,
             exc,
+            "cognito",
+            "WebSocket auth failed: invalid cognito token (path=%s, error=%s)",
         )
         await websocket.close(code=WS_CLOSE_AUTH_FAILURE, reason="Invalid token")
         return None
@@ -251,10 +276,12 @@ async def verify_websocket_token_authorizer(
             None, method, event, None
         )
     except Exception as exc:  # noqa: BLE001 — any failure rejects the upgrade
-        logger.warning(
-            "WebSocket auth failed: authorizer rejected token (path=%s, error=%s)",
-            _safe_path(websocket),
+        _log_rejected_token(
+            websocket,
             exc,
+            "authorizer",
+            "WebSocket auth failed: authorizer rejected token "
+            "(path=%s, error=%s)",
         )
         await websocket.close(code=WS_CLOSE_AUTH_FAILURE, reason="Invalid token")
         return None

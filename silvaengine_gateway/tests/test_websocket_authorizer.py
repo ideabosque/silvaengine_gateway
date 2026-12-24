@@ -36,7 +36,10 @@ class FakeAuthorizer:
 
     def verify_permission(self, event, context):
         FakeAuthorizer.seen.append((event, self.setting))
-        if (event.get("headers") or {}).get("authorization") != f"Bearer {GOOD_TOKEN}":
+        authorization = (event.get("headers") or {}).get("authorization")
+        if authorization == "Bearer expired-token":
+            raise PermissionError("Token expired")
+        if authorization != f"Bearer {GOOD_TOKEN}":
             raise PermissionError("bad token")
         event["requestContext"]["authorizer"] = {
             "user_id": "u1",
@@ -123,6 +126,19 @@ def test_rejects_invalid_and_missing_token():
 def test_unconfigured_authorizer_fails_closed():
     with _client(None, {}) as client:
         assert _connect_code(client, f"/e1/ws?token={GOOD_TOKEN}") == 1011
+
+
+def test_expired_token_rejection_logs_info_not_warning(caplog):
+    with caplog.at_level(logging.INFO, logger="silvaengine_gateway.auth.websocket"):
+        with _client({"class": AUTHORIZER_PATH}) as client:
+            assert _connect_code(client, "/e1/ws?token=expired-token") == 4001
+    records = [
+        record
+        for record in caplog.records
+        if record.name == "silvaengine_gateway.auth.websocket"
+    ]
+    assert any("rejected expired authorizer token" in r.getMessage() for r in records)
+    assert all(record.levelno < logging.WARNING for record in records)
 
 
 def test_part_id_bound_to_partition_claim():
