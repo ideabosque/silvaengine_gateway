@@ -363,6 +363,40 @@ def validate_manifest(modules: List[ModuleSpec]) -> List[str]:
 # ---------------------------------------------------------------------------
 
 
+def _claims_tenant_id(request: Request) -> Optional[str]:
+    """``tenant_id`` of the authenticated caller, if the auth layer set one."""
+    user = getattr(request.state, "user", None)
+    if isinstance(user, dict):
+        tenant_id = user.get("tenant_id")
+        return str(tenant_id) if tenant_id else None
+    return None
+
+
+def _require_partition_allowed(request: Request, part_id: str) -> None:
+    """Refuse a partition other than the authenticated caller's own tenant.
+
+    HTTP counterpart of the partition binding in ``auth/websocket.py``:
+
+    - token with a ``tenant_id`` claim: only that partition, else 403;
+    - ``is_admin`` caller: any partition. Only the boolean ``True`` set in the
+      verified claims counts — role names are not consulted, because a tenant
+      can have its own role called "admin";
+    - token without the claim (local admin, users-file, Cognito): there is
+      nothing to compare, so the requested partition is kept.
+    """
+    claimed = _claims_tenant_id(request)
+    if not claimed or part_id == claimed:
+        return
+    if request.state.user.get("is_admin") is True:
+        return
+    logger.warning(
+        "Partition refused: Part-Id does not match the token's tenant_id claim "
+        "(path=%s)",
+        request.url.path,
+    )
+    raise HTTPException(status_code=403, detail="Partition not allowed")
+
+
 def _extract_partition_key(request: Request) -> tuple:
     """Extract partition_key from the endpoint path and the Part-Id header.
 
@@ -372,7 +406,9 @@ def _extract_partition_key(request: Request) -> tuple:
 
     The partition is optional: when the request names none, ``part_id`` and
     ``partition_key`` are both ``None``. No default or inference is applied from
-    authenticated claims or deployment settings.
+    authenticated claims or deployment settings. A
+    partition the caller's token does not allow is rejected with 403 (see
+    :func:`_require_partition_allowed`).
     """
     endpoint_id = request.path_params.get("endpoint_id", "")
     part_id = (
@@ -383,6 +419,8 @@ def _extract_partition_key(request: Request) -> tuple:
         or request.headers.get("part_id")
         or request.path_params.get("part_id")
     )
+    if part_id:
+        _require_partition_allowed(request, part_id)
     partition_key = f"{endpoint_id}#{part_id}" if part_id else None
     return partition_key, endpoint_id, part_id
 
