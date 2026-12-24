@@ -38,7 +38,7 @@ This Gateway (FastAPI)
   |  POST {base_url}/{endpoint_id}/{proxy_path}
   v
 Remote SilvaEngine Gateway instance
-  - handles auth, partitioning (endpoint_id/Part-Id), and dispatch itself
+  - handles auth, partitioning (endpoint_id + optional Part-Id), and dispatch itself
 ```
 
 Key property: the remote instance sees a request indistinguishable from a direct client call — same path shape (`/{endpoint_id}/...`), same headers, same body. Nothing on the remote side needs to know it arrived via a proxy.

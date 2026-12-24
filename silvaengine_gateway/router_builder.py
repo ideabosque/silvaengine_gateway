@@ -363,20 +363,6 @@ def validate_manifest(modules: List[ModuleSpec]) -> List[str]:
 # ---------------------------------------------------------------------------
 
 
-#: Deployment default partition (the setting's ``part_id``, e.g. Banyan's
-#: se-configdata record). Set by :func:`build_router_from_manifest`.
-_DEFAULT_PART_ID: Optional[str] = None
-
-
-def _claims_tenant_id(request: Request) -> Optional[str]:
-    """``tenant_id`` of the authenticated caller, if the auth layer set one."""
-    user = getattr(request.state, "user", None)
-    if isinstance(user, dict):
-        tenant_id = user.get("tenant_id")
-        return str(tenant_id) if tenant_id else None
-    return None
-
-
 def _extract_partition_key(request: Request) -> tuple:
     """Extract partition_key from the endpoint path and the Part-Id header.
 
@@ -384,18 +370,9 @@ def _extract_partition_key(request: Request) -> tuple:
     URL path; ``part_id`` is supplied by the ``Part-Id`` header (the ``part_id``
     path parameter remains a legacy fallback for any older route templates).
 
-    When the request names no partition, it falls back to:
-
-    1. the authenticated caller's ``tenant_id`` claim (set on
-       ``request.state.user`` by the auth bridge) — Banyan uses the tenant as
-       the partition, so engine-to-engine loopback calls, which authenticate
-       with a service token carrying the tenant but send no ``Part-Id``,
-       land in the caller's tenant;
-    2. the deployment's configured ``part_id`` (setting) for callers without a
-       tenant (e.g. platform admins) — the same fallback the engines apply
-       (``params.get("part_id", setting["part_id"])``).
-
-    With neither available the request is still rejected with 400.
+    The partition is optional: when the request names none, ``part_id`` and
+    ``partition_key`` are both ``None``. No default or inference is applied from
+    authenticated claims or deployment settings.
     """
     endpoint_id = request.path_params.get("endpoint_id", "")
     part_id = (
@@ -405,16 +382,8 @@ def _extract_partition_key(request: Request) -> tuple:
         # case-insensitive, but hyphen vs underscore are distinct names.
         or request.headers.get("part_id")
         or request.path_params.get("part_id")
-        or _claims_tenant_id(request)
-        or _DEFAULT_PART_ID
     )
-
-    if not part_id:
-        raise HTTPException(
-            status_code=400,
-            detail="Part-Id header is required to construct partition_key",
-        )
-    partition_key = f"{endpoint_id}#{part_id}"
+    partition_key = f"{endpoint_id}#{part_id}" if part_id else None
     return partition_key, endpoint_id, part_id
 
 
@@ -473,7 +442,7 @@ def _make_sync_handler(dispatch_fn: Callable) -> Callable:
 
     The handler:
     1. Reads JSON body from request
-    2. Extracts partition_key from path params + Part-Id header
+    2. Extracts partition_key from path params + optional Part-Id header
     3. Injects context (partition_key, part_id, user) into params
     4. Runs dispatch_fn(**params) in thread pool
     5. Returns the result
@@ -641,7 +610,7 @@ def _make_background_handler(dispatch_fn: Callable) -> Callable:
         return {
             "task_id": task_id,
             "status": "pending",
-            "message": f"Job submitted. Poll GET /{endpoint_id}/extract/status/{task_id} (with Part-Id header) for status.",
+            "message": f"Job submitted. Poll GET /{endpoint_id}/extract/status/{task_id} (with optional Part-Id header) for status.",
         }
 
     return handler
@@ -775,6 +744,7 @@ def _make_sse_handler(sse_manager_ref: Optional[str] = None) -> Callable:
             if not actor:
                 raise HTTPException(status_code=403, detail="Task streaming requires a user ID")
             partition_key, _, _ = _extract_partition_key(request)
+            partition_key = partition_key or ""
             if not hasattr(_sse_manager, "add_task_client"):
                 raise HTTPException(status_code=503, detail="Task streaming is unavailable")
             task_id = query.get("task_id", "").strip()
@@ -794,10 +764,10 @@ def _make_sse_handler(sse_manager_ref: Optional[str] = None) -> Callable:
             except ValueError as error:
                 raise HTTPException(status_code=400, detail=str(error)) from error
 
-        try:
-            partition_key, endpoint_id, part_id = _extract_partition_key(request)
-        except HTTPException:
-            partition_key = ""
+        partition_key, _, _ = _extract_partition_key(request)
+        # The shared SSE manager documents ``""`` for "no partition"; normalize
+        # the extractor's ``None`` at this boundary.
+        partition_key = partition_key or ""
 
         # Register client with partition context
         client_id, queue = await _sse_manager.add_client(
@@ -1117,7 +1087,7 @@ def _make_websocket_handler(
 
     The handler:
     1. Verifies the JWT token from ``?token=<jwt>`` (before ``accept()``)
-    2. Resolves the partition id from ``?part_id=<tenant>``
+    2. Resolves the optional partition id from ``?part_id=<tenant>``
     3. Accepts the WebSocket and registers it with the ConnectionManager
     4. Sends a ``connection_ack`` message with the assigned ``connection_id``
     5. Loops: receives a JSON message → dispatches in the thread pool → sends response
@@ -1162,7 +1132,7 @@ def _make_websocket_handler(
                 "connection_id": connection_id,
             })
 
-            partition_key = f"{endpoint_id}#{part_id}"
+            partition_key = f"{endpoint_id}#{part_id}" if part_id else None
             user = claims if claims else {}
 
             while True:
@@ -1537,12 +1507,6 @@ def build_router_from_manifest(
     """
     router = APIRouter()
     setting = setting or {}
-    global _DEFAULT_PART_ID
-    default_part_id = str(setting.get("part_id") or "").strip()
-    # Ignore unfilled template placeholders such as "<TENANT_PART_ID>".
-    _DEFAULT_PART_ID = (
-        default_part_id if default_part_id and not default_part_id.startswith("<") else None
-    )
 
     for module in modules:
         logger.info(f"Registering module: {module.name} (transport={module.transport})")

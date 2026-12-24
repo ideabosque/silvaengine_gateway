@@ -22,8 +22,9 @@ Providers (chosen per route; default = the gateway ``auth_provider``):
     default ``is_admin``.
 
   Claims are read from the returned event's ``requestContext.authorizer``.
-  With a ``partition_claim``, a non-admin caller may only use the partition
-  named in that claim, which is also the default when the client sends none.
+  With a ``partition_claim``, a non-admin caller may only use a supplied
+  partition that matches that claim. The claim is not used as a default when
+  the client sends no partition id; the connection proceeds with ``None``.
   Set ``partition_claim`` (or ``admin_claim``) to ``none`` to turn it off.
 """
 
@@ -127,6 +128,7 @@ def resolve_websocket_part_id(websocket: WebSocket) -> Optional[str]:
     Browser clients can use ``?part_id=<tenant>``. Non-browser clients can use
     a real ``Part-Id`` header. Clients that can only influence WebSocket
     subprotocols may send ``part-id:<tenant>`` in ``Sec-WebSocket-Protocol``.
+    Returns ``None`` when no source supplies a partition id.
     """
     values = _websocket_part_id_values(websocket)
     for value in values:
@@ -350,17 +352,5 @@ async def authenticate_websocket(
                 reason="Partition not allowed",
             )
             return None, None
-        part_id = part_id or claimed
-
-    if not part_id:
-        logger.warning(
-            "WebSocket partition failed: no part_id (path=%s)",
-            _safe_path(websocket),
-        )
-        await websocket.close(
-            code=WS_CLOSE_PARTITION_ERROR,
-            reason="Missing partition id",
-        )
-        return None, None
 
     return claims, part_id

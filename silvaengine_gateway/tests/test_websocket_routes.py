@@ -115,8 +115,14 @@ def test_websocket_missing_token():
                 pass
 
 
-def test_websocket_missing_part_id():
-    """Connection closes with 4002 when no part_id is provided."""
+def test_websocket_missing_part_id_is_optional():
+    """Connection without part_id proceeds with None partition context."""
+    captured_params = {}
+
+    def fake_dispatch(**params):
+        captured_params.update(params)
+        return {"result": "done"}
+
     cm = ConnectionManager()
 
     module = ModuleSpec(
@@ -127,26 +133,36 @@ def test_websocket_missing_part_id():
             RouteSpec(
                 path="/{endpoint_id}/ws",
                 handler_type="websocket",
-                dispatch=None,
+                dispatch="test_module.main:fake_dispatch",
                 auth=True,
             ),
         ],
     )
 
     app = FastAPI()
-    router = build_router_from_manifest(
-        [module],
-        connection_manager=cm,
-        auth_provider="local",
-    )
+    with patch(
+        "silvaengine_gateway.router_builder.resolve_dispatch",
+        return_value=fake_dispatch,
+    ):
+        router = build_router_from_manifest(
+            [module],
+            connection_manager=cm,
+            auth_provider="local",
+        )
     app.include_router(router)
 
     token = create_local_jwt({"username": "testuser"})
 
     with TestClient(app) as client:
-        with pytest.raises(Exception):
-            with client.websocket_connect(f"/gpt/ws?token={token}"):
-                pass
+        with client.websocket_connect(f"/gpt/ws?token={token}") as ws:
+            assert ws.receive_json()["type"] == "connection_ack"
+            ws.send_json({"action": "ask_model"})
+            assert ws.receive_json()["result"] == "done"
+
+    assert captured_params["part_id"] is None
+    assert captured_params["partition_key"] is None
+    assert captured_params["context"]["part_id"] is None
+    assert captured_params["context"]["partition_key"] is None
 
 
 def test_websocket_context_injection():

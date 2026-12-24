@@ -93,9 +93,10 @@ Current behavior:
 
 - Accepts JWTs through `?token=<jwt>`.
 - Supports local JWT verification and a Cognito verifier path.
-- Resolves partition id from `?part_id=<tenant>`, a real `Part-Id`/`Part-ID` handshake header, or a `part-id:<tenant>` WebSocket subprotocol entry.
+- Resolves the optional partition id from `?part_id=<tenant>`, a real `Part-Id`/`Part-ID` handshake header, or a `part-id:<tenant>` WebSocket subprotocol entry.
 - Closes missing or invalid tokens with code `4001`.
-- Closes missing or mismatched partition context with code `4002`.
+- Closes mismatched partition sources, or a supplied partition that conflicts with the configured partition claim, with code `4002`.
+- A missing partition id is allowed and propagates as `None` (no tenant-claim or deployment fallback).
 - Logs only the path, not the full URL, to avoid token leakage.
 
 Planned hardening:
@@ -118,7 +119,7 @@ Injected dispatch params:
 ```text
 endpoint_id
 part_id
-partition_key = "{endpoint_id}#{part_id}"
+partition_key = "{endpoint_id}#{part_id}"   # None when part_id is None
 connection_id
 context.endpoint_id
 context.part_id
@@ -296,7 +297,7 @@ Gateway tests:
 - `test_route_spec_allows_websocket_without_dispatch`
 - `test_route_spec_requires_dispatch_for_http_handlers`
 - `test_websocket_missing_token`
-- `test_websocket_missing_part_id`
+- `test_websocket_missing_part_id_is_optional`
 - `test_websocket_context_injection`
 - `test_websocket_uses_part_id_header_for_partition`
 - `test_websocket_part_id_mismatch_rejected`

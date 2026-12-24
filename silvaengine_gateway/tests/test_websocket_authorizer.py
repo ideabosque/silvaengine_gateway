@@ -100,7 +100,7 @@ def _connect_code(client, url):
     return exc.value.code
 
 
-def test_route_config_accepts_valid_token_and_defaults_part_id_to_claim():
+def test_route_config_accepts_valid_token_without_part_id():
     with _client({"class": AUTHORIZER_PATH}) as client:
         with client.websocket_connect(f"/e1/ws?token={GOOD_TOKEN}") as ws:
             assert ws.receive_json()["type"] == "connection_ack"
@@ -159,8 +159,9 @@ def test_partition_binding_can_be_disabled():
             f"/e1/ws?token={GOOD_TOKEN}&part_id=tenant-b"
         ) as ws:
             assert ws.receive_json()["type"] == "connection_ack"
-        # Without binding the client must name the partition itself.
-        assert _connect_code(client, f"/e1/ws?token={GOOD_TOKEN}") == 4002
+        # Without binding a missing part_id is also allowed (None context).
+        with client.websocket_connect(f"/e1/ws?token={GOOD_TOKEN}") as ws:
+            assert ws.receive_json()["type"] == "connection_ack"
 
 
 def test_route_options_override_settings():

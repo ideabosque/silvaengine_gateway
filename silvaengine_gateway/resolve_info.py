@@ -18,7 +18,7 @@ from typing import Any, Dict, Optional
 
 def build_resolve_info(
     endpoint_id: str,
-    part_id: str,
+    part_id: Optional[str],
     user: Optional[Dict[str, Any]] = None,
     settings: Optional[Dict[str, Any]] = None,
     logger: Any = None,
@@ -40,7 +40,7 @@ def build_resolve_info(
     context: Dict[str, Any] = {
         "endpoint_id": endpoint_id,
         "part_id": part_id,
-        "partition_key": f"{endpoint_id}#{part_id}",
+        "partition_key": f"{endpoint_id}#{part_id}" if part_id else None,
     }
 
     if user:

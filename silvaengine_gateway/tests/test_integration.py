@@ -10,7 +10,6 @@ These tests use the .env file in tests/ for AWS + Neo4j credentials.
 
 import json
 import os
-import time
 
 import pytest
 
@@ -66,7 +65,7 @@ class TestGraphQLProxy:
         """GraphQL introspection query should succeed through gateway."""
         query = '{"query": "{ __schema { queryType { name } } }"}'
         resp = integration_client.post(
-            "/test-ep/test-part/knowledge_graph_graphql",
+            "/test-ep/knowledge_graph_graphql",
             data=query,
             headers={
                 **integration_headers,
@@ -81,13 +80,13 @@ class TestGraphQLProxy:
         if "data" in data:
             assert data["data"]["__schema"]["queryType"]["name"] == "Query"
 
-    def test_graphql_requires_part_id_header(
+    def test_graphql_without_part_id_header_proceeds(
         self, integration_client, integration_headers
     ):
-        """GraphQL endpoint should require Part-Id header."""
+        """Part-Id is optional: the request reaches dispatch instead of 400."""
         query = '{"query": "{ __schema { queryType { name } } }"}'
         resp = integration_client.post(
-            "/test-ep/test-part/knowledge_graph_graphql",
+            "/test-ep/knowledge_graph_graphql",
             data=query,
             headers={
                 **integration_headers,
@@ -95,14 +94,15 @@ class TestGraphQLProxy:
                 # No Part-Id header
             },
         )
-        # Should return 400 (missing Part-Id) not 500
-        assert resp.status_code == 400
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["data"]["__schema"]["queryType"]["name"] == "Query"
 
     def test_graphql_requires_auth(self, integration_client):
         """GraphQL endpoint should reject requests without auth."""
         query = '{"query": "{ __schema { queryType { name } } }"}'
         resp = integration_client.post(
-            "/test-ep/test-part/knowledge_graph_graphql",
+            "/test-ep/knowledge_graph_graphql",
             data=query,
             headers={
                 "Content-Type": "application/json",
@@ -119,7 +119,7 @@ class TestExtraction:
         """Submit an extraction job."""
         payload = json.dumps({"text": "John Smith works at Acme Corp in New York."})
         resp = integration_client.post(
-            "/test-ep/test-part/extract",
+            "/test-ep/extract",
             data=payload,
             headers={
                 **integration_headers,
@@ -131,12 +131,20 @@ class TestExtraction:
         data = resp.json()
         assert "task_id" in data
         assert data["status"] == "pending"
+        status_resp = integration_client.get(
+            f"/test-ep/extract/status/{data['task_id']}",
+            headers=integration_headers,
+        )
+        assert status_resp.status_code == 200, status_resp.text
+        assert status_resp.json()["partition_key"] == "test-ep#test-part"
 
-    def test_extract_requires_part_id(self, integration_client, integration_headers):
-        """Extraction should require Part-Id header."""
+    def test_extract_without_part_id_proceeds(
+        self, integration_client, integration_headers
+    ):
+        """Extraction accepts a missing Part-Id header (optional)."""
         payload = json.dumps({"text": "test"})
         resp = integration_client.post(
-            "/test-ep/test-part/extract",
+            "/test-ep/extract",
             data=payload,
             headers={
                 **integration_headers,
@@ -144,13 +152,22 @@ class TestExtraction:
                 # No Part-Id header
             },
         )
-        assert resp.status_code == 400
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert "task_id" in data
+        assert data["status"] == "pending"
+        status_resp = integration_client.get(
+            f"/test-ep/extract/status/{data['task_id']}",
+            headers=integration_headers,
+        )
+        assert status_resp.status_code == 200, status_resp.text
+        assert status_resp.json()["partition_key"] is None
 
     def test_extract_requires_auth(self, integration_client):
         """Extraction should reject requests without auth."""
         payload = json.dumps({"text": "test"})
         resp = integration_client.post(
-            "/test-ep/test-part/extract",
+            "/test-ep/extract",
             data=payload,
             headers={
                 "Content-Type": "application/json",
@@ -166,7 +183,7 @@ class TestTaskStatus:
     def test_task_status_not_found(self, integration_client, integration_headers):
         """Status check for non-existent task should return 404."""
         resp = integration_client.get(
-            "/test-ep/test-part/extract/status/nonexistent-task-id",
+            "/test-ep/extract/status/nonexistent-task-id",
             headers=integration_headers,
         )
         assert resp.status_code == 404
@@ -174,7 +191,7 @@ class TestTaskStatus:
     def test_task_status_requires_auth(self, integration_client):
         """Task status should reject requests without auth."""
         resp = integration_client.get(
-            "/test-ep/test-part/extract/status/some-task-id",
+            "/test-ep/extract/status/some-task-id",
         )
         assert resp.status_code == 401
 

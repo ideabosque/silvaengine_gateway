@@ -7,8 +7,9 @@
 # handler_type: graphql | rest | background | task_status | sse | websocket | proxy
 # dispatch: "package.module:function_name"
 #
-# Paths carry only {endpoint_id}; the tenant partition id is supplied by the
-# "Part-Id" request header. The gateway builds partition_key = "{endpoint_id}#{Part-Id}".
+# Paths carry only {endpoint_id}; the tenant partition id may be supplied by the
+# optional "Part-Id" request header. When present the gateway builds
+# partition_key = "{endpoint_id}#{Part-Id}"; when absent part_id/partition_key are None.
 #
 # config_class: "package.module:ClassName" — auto-initialize at startup
 # config_init_style: "dict" (Config.initialize(logger, setting))

@@ -45,7 +45,7 @@ settings:
   ws_authorizer_method:
     env: WS_AUTHORIZER_METHOD
     default: verify_permission
-  ws_partition_claim:         # claim the part_id must match ("none" = no binding)
+  ws_partition_claim:         # claim a supplied part_id must match ("none" = no binding)
     env: WS_PARTITION_CLAIM
     default: tenant_id
   ws_admin_claim:             # truthy claim that may use any part_id

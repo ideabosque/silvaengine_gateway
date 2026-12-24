@@ -14,7 +14,7 @@ These tests use the in-process TestClient with websocket_connect() against
 a full app built from real .env settings. They verify:
   1. WebSocket route is registered in the manifest
   2. Auth token is required (4001 close code)
-  3. Partition id is required (4002 close code)
+  3. Partition id is optional (missing propagates as None)
   4. connection_ack is sent with a connection_id
   5. ConnectionManager registers/unregisters connections
   6. Dispatch routing works (dispatch_ask_model is called with correct context)
@@ -77,13 +77,15 @@ class TestWebSocketAuth:
             ):
                 pass
 
-    def test_ws_missing_part_id_closes_4002(self, integration_client, integration_token):
-        """Connection without part_id should be rejected with close code 4002."""
-        with pytest.raises(Exception):
-            with integration_client.websocket_connect(
-                f"/gpt/ai_agent_core_ws?token={integration_token}"
-            ):
-                pass
+    def test_ws_missing_part_id_allowed(
+        self, integration_client, integration_token
+    ):
+        """Connection without part_id proceeds with partition context None."""
+        with integration_client.websocket_connect(
+            f"/gpt/ai_agent_core_ws?token={integration_token}"
+        ) as ws:
+            ack = ws.receive_json()
+            assert ack["type"] == "connection_ack"
 
     def test_ws_part_id_mismatch_closes_4002(self, integration_client, integration_token):
         """Mismatched part_id sources should be rejected."""

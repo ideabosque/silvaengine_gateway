@@ -20,7 +20,7 @@ Covers, unit-by-unit and full-stack:
   on ImportError, and body replay to the downstream handler.
 - FlexJWTMiddleware — hand-off when the bridge marked the request
   (user claims or the anonymous marker), rejection otherwise.
-- router_builder — the ``part_id`` header fallback and the
+- router_builder — optional ``part_id`` header extraction and the
   _inject_user_claims anti-spoofing promotion (Lambda parity).
 - create_app wiring — middleware mount order and a full
   Normalizer → Bridge → FlexJWT → route request round-trip.
@@ -45,7 +45,6 @@ import types
 
 import boto3
 import pytest
-from fastapi import HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -791,11 +790,9 @@ def test_partition_key_path_param_fallback():
     assert _extract_partition_key(req) == ("e#pp", "e", "pp")
 
 
-def test_partition_key_missing_raises_400():
+def test_partition_key_missing_is_none():
     req = _make_scope_request(path_params={"endpoint_id": "e"})
-    with pytest.raises(HTTPException) as exc_info:
-        _extract_partition_key(req)
-    assert exc_info.value.status_code == 400
+    assert _extract_partition_key(req) == (None, "e", None)
 
 
 def test_inject_user_claims_promotes_and_overrides_spoofed_values():
@@ -1089,6 +1086,40 @@ def test_full_stack_anonymous_banyan_route_reaches_dispatch(
     assert "user" not in params.get("context", {})
 
 
+def test_full_stack_missing_part_id_propagates_none(fake_perm, monkeypatch):
+    """A missing part_id is optional end-to-end and reaches dispatch as None."""
+    monkeypatch.setenv("ADAPTER_STAGE", "beta")
+    monkeypatch.setenv("ADAPTER_AREA", "core")
+    monkeypatch.delenv("GATEWAY_ROUTES_CONFIG_PATH", raising=False)
+
+    captured = []
+
+    def _fake_dispatch(**params):
+        captured.append(params)
+        return {"dispatched": True}
+
+    monkeypatch.setattr(
+        router_builder_module, "resolve_dispatch", lambda spec: _fake_dispatch
+    )
+
+    app = create_app(dict(_TEST_SETTING))
+    client = TestClient(app)
+
+    r = client.post(
+        "/beta/core/banyan/user_engine_graphql",
+        json={"query": "{ ping }"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["dispatched"] is True
+
+    params = captured[-1]
+    assert params["endpoint_id"] == "banyan"
+    assert params["part_id"] is None
+    assert params["partition_key"] is None
+    assert params["context"]["part_id"] is None
+    assert params["context"]["partition_key"] is None
+
+
 def test_full_stack_authenticated_banyan_route_promotes_claims(
     fake_perm, monkeypatch
 ):
@@ -1134,42 +1165,18 @@ def test_full_stack_authenticated_banyan_route_promotes_claims(
     assert context["is_admin"] is False
     assert context["roles"] == _CLAIMS["roles"]
 
-def test_partition_key_falls_back_to_deployment_default(monkeypatch):
-    """Engine loopback calls carry no Part-Id; the deployment's configured
-    part_id is used (same fallback the engines apply). Header still wins."""
-    import silvaengine_gateway.router_builder as rb
-    from fastapi import HTTPException
-
-    monkeypatch.setattr(rb, "_DEFAULT_PART_ID", None)
+def test_partition_key_has_no_claim_or_deployment_default():
+    """Missing Part-Id propagates as None — no tenant or deployment fallback.
+    An explicit Part-Id still wins."""
     req = _make_scope_request(headers={}, path_params={"endpoint_id": "banyan"})
-    with pytest.raises(HTTPException) as exc:
-        _extract_partition_key(req)
-    assert exc.value.status_code == 400
+    assert _extract_partition_key(req) == (None, "banyan", None)
 
-    monkeypatch.setattr(rb, "_DEFAULT_PART_ID", "tenant-default")
-    assert _extract_partition_key(req) == (
-        "banyan#tenant-default", "banyan", "tenant-default"
-    )
     req = _make_scope_request(
         headers={"Part-Id": "explicit"}, path_params={"endpoint_id": "banyan"}
     )
-    assert _extract_partition_key(req)[2] == "explicit"
+    assert _extract_partition_key(req) == ("banyan#explicit", "banyan", "explicit")
 
-    # Authenticated tenant wins over the deployment default.
+    # Authenticated tenant claim is not substituted for a missing Part-Id.
     req = _make_scope_request(headers={}, path_params={"endpoint_id": "banyan"})
     req.state.user = {"user_id": "u1", "tenant_id": "tenant-a"}
-    assert _extract_partition_key(req)[2] == "tenant-a"
-    # Platform caller without a tenant → deployment default.
-    req.state.user = {"user_id": "u1", "tenant_id": None}
-    assert _extract_partition_key(req)[2] == "tenant-default"
-
-
-def test_build_router_sets_default_part_id_and_skips_placeholders():
-    import silvaengine_gateway.router_builder as rb
-
-    rb.build_router_from_manifest([], setting={"part_id": "ideabosque"})
-    assert rb._DEFAULT_PART_ID == "ideabosque"
-    rb.build_router_from_manifest([], setting={"part_id": "<TENANT_PART_ID>"})
-    assert rb._DEFAULT_PART_ID is None
-    rb.build_router_from_manifest([], setting={})
-    assert rb._DEFAULT_PART_ID is None
+    assert _extract_partition_key(req) == (None, "banyan", None)

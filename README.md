@@ -84,8 +84,10 @@ accounts and external authentication providers retain their own roles.
 
 ## Default Routes
 
-Paths carry only `{ep}` (endpoint_id). The tenant partition id is sent in the
-**`Part-Id` request header**; the gateway builds `partition_key = "{ep}#{Part-Id}"`.
+Paths carry only `{ep}` (endpoint_id). The tenant partition id may be sent in the
+**`Part-Id` request header**; when present the gateway builds
+`partition_key = "{ep}#{Part-Id}"`, and when absent `part_id` and `partition_key`
+are propagated as `None` (no tenant or deployment fallback).
 
 | Method | Path | Auth | Purpose |
 |---|---|:---:|---|
@@ -110,10 +112,13 @@ Paths carry only `{ep}` (endpoint_id). The tenant partition id is sent in the
 | `GET` | `/{ep}/a2a_sse` | Yes | A2A SSE task event stream |
 | `POST` | `/{ep}/a2a_sse` | Yes | A2A JSON-RPC message + SSE push |
 
-> All tenant-scoped requests require a `Part-Id: <part_id>` header.
+> `Part-Id: <part_id>` is optional. When omitted the request proceeds with
+> `part_id` and `partition_key` absent (`None`); no default is inferred from the
+> caller's tenant claim or the deployment setting.
 
 Module dispatch routes build `partition_key` as `<endpoint_id>#<part_id>`, where
 `endpoint_id` comes from the route path and `part_id` from the `Part-Id` header.
+When no `Part-Id` is supplied, `partition_key` is `None`.
 
 ## Route Manifest
 
@@ -141,7 +146,7 @@ modules:
       - exception_class: "my_module.exceptions:AuthenticationError"
         status_code: 401
     routes:
-      - path: "/{endpoint_id}/my_graphql"  # part_id comes from the Part-Id header
+      - path: "/{endpoint_id}/my_graphql"  # optional part_id comes from the Part-Id header
         handler_type: graphql
         dispatch: "my_module.main:dispatch_graphql"
         methods: ["POST"]

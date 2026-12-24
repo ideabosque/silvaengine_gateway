@@ -27,7 +27,8 @@ class FakeSSEManager:
     Reproduces the daemon's relevant behaviours:
 
     * ``add_client`` returns ``(client_id, queue)`` and remembers the
-      client's partition;
+      client's partition only when one is supplied (the daemon omits the
+      entry for an empty partition);
     * ``get_missed_messages`` returns history entries with ``id >
       last_event_id`` and accepts entries whose ``partition_key`` is missing
       (the daemon treats a missing partition as "matches every partition");
@@ -48,7 +49,8 @@ class FakeSSEManager:
         self._next_client_id += 1
         queue: asyncio.Queue = asyncio.Queue()
         self.queues[client_id] = queue
-        self.client_partitions[client_id] = partition_key
+        if partition_key:
+            self.client_partitions[client_id] = partition_key
         return client_id, queue
 
     async def add_task_client(
@@ -107,9 +109,10 @@ def _make_request(
     username: str = "alice",
     endpoint_id: str = "a2a",
     query_string: str = "",
+    include_part_id: bool = True,
 ) -> Request:
     """Build a Starlette Request the SSE handler can consume."""
-    hdrs = {"Part-Id": "default"}
+    hdrs = {"Part-Id": "default"} if include_part_id else {}
     hdrs.update(headers or {})
     raw_headers = [
         (key.lower().encode("latin-1"), value.encode("latin-1"))
@@ -427,6 +430,21 @@ def test_heartbeat_frame_keeps_its_shape(monkeypatch):
     assert payload["type"] == "heartbeat"
     assert "client_id" in payload
     assert "timestamp" in payload
+
+
+def test_missing_part_id_opens_stream_without_partition(monkeypatch):
+    """A missing Part-Id is optional for SSE and registers with no partition."""
+    manager = FakeSSEManager()
+    request = _make_request(include_part_id=False)
+    response, _queue = _open_stream(monkeypatch, manager, request)
+
+    # The daemon's add_client omits the partition entry when none is supplied.
+    assert 1 in manager.queues
+    assert 1 not in manager.client_partitions
+
+    frame = _collect(response, 1)[0]
+
+    assert frame.startswith("event: connected\ndata: ")
 
 
 def test_client_is_removed_on_disconnect(monkeypatch):

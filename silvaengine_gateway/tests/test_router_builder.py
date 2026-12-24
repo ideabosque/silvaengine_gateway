@@ -1,7 +1,12 @@
 # -*- coding: utf-8 -*-
 """Tests for router_builder — manifest parsing, dispatch resolution, and dynamic routing."""
 
+from unittest.mock import patch
+
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
 from silvaengine_gateway.router_builder import (
     ModuleSpec,
     RouteSpec,
@@ -228,3 +233,48 @@ def test_resolve_dispatch_non_callable():
     """Test that resolve_dispatch raises TypeError for non-callable."""
     with pytest.raises(TypeError):
         resolve_dispatch("os:path")  # os.path is a module, not callable
+
+
+def test_background_handler_without_part_id_propagates_none():
+    """Background dispatch without Part-Id proceeds and stores None partition."""
+    captured = {}
+
+    def fake_dispatch(**params):
+        captured.update(params)
+        return {"ok": True}
+
+    module = ModuleSpec(
+        name="test_module",
+        package="test_module",
+        transport="rest",
+        routes=[
+            RouteSpec(
+                path="/{endpoint_id}/jobs",
+                handler_type="background",
+                dispatch="test_module.main:fake_dispatch",
+                methods=["POST"],
+                auth=False,
+            ),
+            RouteSpec(
+                path="/{endpoint_id}/jobs/status/{task_id}",
+                handler_type="task_status",
+                methods=["GET"],
+                auth=False,
+            ),
+        ],
+    )
+    app = FastAPI()
+    with patch(
+        "silvaengine_gateway.router_builder.resolve_dispatch",
+        return_value=fake_dispatch,
+    ):
+        router = build_router_from_manifest([module], auth_provider="local")
+    app.include_router(router)
+
+    with TestClient(app) as client:
+        response = client.post("/ep/jobs", json={"text": "hi"})
+        assert response.status_code == 200, response.text
+        task_id = response.json()["task_id"]
+        status = client.get(f"/ep/jobs/status/{task_id}")
+        assert status.status_code == 200, status.text
+        assert status.json()["partition_key"] is None
