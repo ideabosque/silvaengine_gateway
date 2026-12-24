@@ -738,16 +738,16 @@ def create_app(setting: Optional[Dict[str, Any]] = None) -> FastAPI:
     )
 
     # Auth middleware.
-    # Public paths: /health, /auth, plus the A2A Agent Card discovery endpoint
-    # (/{endpoint_id}/.well-known/agent-card.json), which the A2A spec requires
-    # to be reachable WITHOUT authentication so clients can discover agents.
-    # The middleware matches public paths by exact/segment prefix; the agent
-    # card path is matched by suffix below.
+    # Public paths: /, /favicon.ico, /health, /auth, plus the A2A Agent Card
+    # discovery endpoint (/{endpoint_id}/.well-known/agent-card.json), which
+    # the A2A spec requires to be reachable WITHOUT authentication so clients
+    # can discover agents. The middleware matches public paths by
+    # exact/segment prefix; the agent card path is matched by suffix below.
     from .auth.middleware import FlexJWTMiddleware
 
     app.add_middleware(
         FlexJWTMiddleware,
-        public_paths=["/health", "/auth"],
+        public_paths=["/", "/favicon.ico", "/health", "/auth"],
         public_suffixes=["/.well-known/agent-card.json"],
     )
 

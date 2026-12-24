@@ -24,6 +24,32 @@ def test_create_app():
     assert app.title == "SilvaEngine Gateway"
 
 
+def test_root_is_public():
+    """Test / returns gateway info without auth."""
+    app = create_app({
+        "auth_provider": "local",
+        "jwt_secret_key": "test-secret",
+    })
+    client = TestClient(app)
+    response = client.get("/")
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ok",
+        "service": "silvaengine-gateway",
+    }
+
+
+def test_favicon_is_public():
+    """Test /favicon.ico is public and does not require auth."""
+    app = create_app({
+        "auth_provider": "local",
+        "jwt_secret_key": "test-secret",
+    })
+    client = TestClient(app)
+    response = client.get("/favicon.ico")
+    assert response.status_code == 204
+
+
 def test_health_endpoint():
     """Test /health returns ok without auth."""
     app = create_app({
