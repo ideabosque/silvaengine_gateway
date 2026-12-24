@@ -377,6 +377,31 @@ def _claims_tenant_id(request: Request) -> Optional[str]:
     return None
 
 
+def _require_partition_allowed(request: Request, part_id: str) -> None:
+    """Refuse a partition other than the authenticated caller's own tenant.
+
+    HTTP counterpart of the partition binding in ``auth/websocket.py``:
+
+    - token with a ``tenant_id`` claim: only that partition, else 403;
+    - ``is_admin`` caller: any partition. Only the boolean ``True`` set in the
+      verified claims counts — role names are not consulted, because a tenant
+      can have its own role called "admin";
+    - token without the claim (local admin, users-file, Cognito): there is
+      nothing to compare, so the requested partition is kept.
+    """
+    claimed = _claims_tenant_id(request)
+    if not claimed or part_id == claimed:
+        return
+    if request.state.user.get("is_admin") is True:
+        return
+    logger.warning(
+        "Partition refused: Part-Id does not match the token's tenant_id claim "
+        "(path=%s)",
+        request.url.path,
+    )
+    raise HTTPException(status_code=403, detail="Partition not allowed")
+
+
 def _extract_partition_key(request: Request) -> tuple:
     """Extract partition_key from the endpoint path and the Part-Id header.
 
@@ -395,7 +420,9 @@ def _extract_partition_key(request: Request) -> tuple:
        tenant (e.g. platform admins) — the same fallback the engines apply
        (``params.get("part_id", setting["part_id"])``).
 
-    With neither available the request is still rejected with 400.
+    With neither available the request is still rejected with 400. A partition
+    the caller's token does not allow is rejected with 403 (see
+    :func:`_require_partition_allowed`).
     """
     endpoint_id = request.path_params.get("endpoint_id", "")
     part_id = (
@@ -414,6 +441,7 @@ def _extract_partition_key(request: Request) -> tuple:
             status_code=400,
             detail="Part-Id header is required to construct partition_key",
         )
+    _require_partition_allowed(request, part_id)
     partition_key = f"{endpoint_id}#{part_id}"
     return partition_key, endpoint_id, part_id
 
@@ -796,7 +824,9 @@ def _make_sse_handler(sse_manager_ref: Optional[str] = None) -> Callable:
 
         try:
             partition_key, endpoint_id, part_id = _extract_partition_key(request)
-        except HTTPException:
+        except HTTPException as error:
+            if error.status_code == 403:
+                raise  # refused partition: never downgrade to an unscoped stream
             partition_key = ""
 
         # Register client with partition context

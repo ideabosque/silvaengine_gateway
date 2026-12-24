@@ -25,6 +25,11 @@ Providers (chosen per route; default = the gateway ``auth_provider``):
   With a ``partition_claim``, a non-admin caller may only use the partition
   named in that claim, which is also the default when the client sends none.
   Set ``partition_claim`` (or ``admin_claim``) to ``none`` to turn it off.
+
+``local`` and ``cognito`` sockets are always bound to the token's ``tenant_id``
+claim when it has one, by the same rule as HTTP requests
+(``router_builder._require_partition_allowed``). Tokens without the claim keep
+the partition the client selects.
 """
 
 from __future__ import print_function
@@ -304,13 +309,17 @@ async def authenticate_websocket(
 
     part_id = resolve_websocket_part_id(websocket)
 
-    partition_claim = options.get("partition_claim")
+    if auth_provider == "authorizer":
+        partition_claim = options.get("partition_claim")
+        is_admin = bool(claims.get(options.get("admin_claim") or ""))
+    else:
+        partition_claim = _AUTHORIZER_DEFAULTS["partition_claim"]
+        is_admin = claims.get(_AUTHORIZER_DEFAULTS["admin_claim"]) is True
     if partition_claim:
         # Bind the partition to the verified identity: a non-admin caller may
         # not register a connection under another tenant.
         claimed = claims.get(partition_claim)
         claimed = str(claimed) if claimed else None
-        is_admin = bool(claims.get(options.get("admin_claim") or ""))
         if part_id and claimed and part_id != claimed and not is_admin:
             logger.warning(
                 "WebSocket partition failed: part_id does not match the "

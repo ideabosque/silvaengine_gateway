@@ -854,7 +854,7 @@ def test_full_stack_banyan_request_round_trip(fake_perm, monkeypatch):
         "/beta/core/banyan/user_engine_graphql",  # frontend contract path
         headers={
             "Authorization": "Bearer not-a-local-jwt",  # only Banyan can verify this
-            "part_id": "p-1",
+            "part_id": "t-1",
         },
         json={"query": "{ me { user_id } }"},
     )
@@ -865,7 +865,7 @@ def test_full_stack_banyan_request_round_trip(fake_perm, monkeypatch):
     assert context["user_id"] == "u-1"
     assert context["tenant_id"] == "t-1"
     # The authorizer saw the frontend-style headers and GraphQL body
-    assert fake_perm.last_event["headers"]["part_id"] == "p-1"
+    assert fake_perm.last_event["headers"]["part_id"] == "t-1"
     assert json.loads(fake_perm.last_event["body"])["query"] == "{ me { user_id } }"
 
 
@@ -1075,7 +1075,7 @@ def test_full_stack_authenticated_banyan_route_promotes_claims(
         "/beta/core/banyan/user_engine_graphql",
         headers={
             "Authorization": "Bearer banyan-jwt",  # verified by the (fake) bridge
-            "part_id": "nestaging",
+            "part_id": "t-1",
         },
         json={"query": "{ me { user_id } }"},
     )
